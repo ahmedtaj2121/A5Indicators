@@ -8,17 +8,37 @@ indicator("Morning Bias Institutional Starter", overlay=true, shorttitle="MBIS",
 // Inputs
 showVWAP = input.bool(true, "Show VWAP")
 showAnchors = input.bool(true, "Show 4-Day Anchors")
+showOrderBlocks = input.bool(true, "Show Order Blocks")
 volThreshold = input.float(1.5, "Volume Threshold", minval=1.0, step=0.1)
 accumVolMult = input.float(1.2, "Accumulation Volume Multiplier", minval=0.5, step=0.1)
 trendLookback = input.int(8, "Trend Lookback", minval=3, maxval=20)
 decisionHour = input.int(14, "Decision Hour (24h)", minval=9, maxval=15)
 decisionMinute = input.int(57, "Decision Minute", minval=0, maxval=59)
 dashboardSize = input.string("normal", "Dashboard Size", options=["tiny", "small", "normal", "large"])
+obMinFlipAtr = input.float(1.1, "Min Flip Body ATR", minval=0.05, step=0.05)
+obMaxVisible = input.int(8, "Max Visible Order Blocks", minval=1, maxval=20)
+obBullColor = input.color(color.rgb(8, 153, 129, 48), "Bullish OB Color")
+obBearColor = input.color(color.rgb(242, 54, 69, 48), "Bearish OB Color")
 
 // Session windows
 bool isMorningWindow = hour >= 9 and hour < 11
 bool isPreBlastWindow = hour == 14 and minute >= 30 and minute < 57
 bool isDecisionBar = hour == decisionHour and minute == decisionMinute
+
+// Order block helper values
+barMs = timeframe.in_seconds(timeframe.period) * 1000
+atrValue = ta.atr(14)
+volumeMA = ta.sma(volume, 20)
+trendEMA = ta.ema(close, 50)
+
+var array<box> obBodies = array.new_box()
+var array<float> obTops = array.new_float()
+var array<float> obBottoms = array.new_float()
+var array<int> obDirections = array.new_int()
+var array<int> obBornBars = array.new_int()
+var array<int> obLeftTimes = array.new_int()
+var array<float> obMitigation = array.new_float()
+var array<float> obQuality = array.new_float()
 
 // Previous day range (daily context)
 float prevDayHigh = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_on)
@@ -72,9 +92,153 @@ plot(showAnchors and not na(refHigh) ? refHigh : na, "4-Day High Anchor", color=
 plot(showAnchors and not na(refMid) ? refMid : na, "4-Day Mid Anchor", color=color.new(color.gray, 0), style=plot.style_line, linewidth=1)
 plot(showAnchors and not na(refLow) ? refLow : na, "4-Day Low Anchor", color=color.new(color.red, 0), style=plot.style_line, linewidth=2)
 
+// Create the Europe/USA reference lines on the 12:30 and 1:30 anchor candles every day
+bool isEuropeAnchorCandle = hour == 12 and minute == 30
+bool isUsaAnchorCandle = hour == 13 and minute == 30
+
+var float europeOpenLevel = na
+var float europeCloseLevel = na
+var float usaOpenLevel = na
+var float usaCloseLevel = na
+var line europeOpenLine = na
+var line europeCloseLine = na
+var line usaOpenLine = na
+var line usaCloseLine = na
+var int europeAnchorYear = na
+var int europeAnchorMonth = na
+var int europeAnchorDay = na
+var int usaAnchorYear = na
+var int usaAnchorMonth = na
+var int usaAnchorDay = na
+
+if isEuropeAnchorCandle
+    europeOpenLevel := open
+    europeCloseLevel := close
+    europeAnchorYear := year
+    europeAnchorMonth := month
+    europeAnchorDay := dayofmonth
+    color europeAnchorColor = close >= open ? color.new(color.green, 0) : color.new(color.red, 0)
+    europeOpenLine := line.new(bar_index, europeOpenLevel, bar_index + 1, europeOpenLevel, extend=extend.none, color=europeAnchorColor, width=2)
+    europeCloseLine := line.new(bar_index, europeCloseLevel, bar_index + 1, europeCloseLevel, extend=extend.none, color=europeAnchorColor, width=2)
+else
+    bool europeSameAnchorDay = not na(europeAnchorYear) and year == europeAnchorYear and month == europeAnchorMonth and dayofmonth == europeAnchorDay
+    bool europeWindowStillOpen = hour < 14 or (hour == 14 and minute <= 30)
+    if not na(europeOpenLine) and europeSameAnchorDay and europeWindowStillOpen
+        line.set_x2(europeOpenLine, bar_index)
+        line.set_y1(europeOpenLine, europeOpenLevel)
+        line.set_y2(europeOpenLine, europeOpenLevel)
+
+    if not na(europeCloseLine) and europeSameAnchorDay and europeWindowStillOpen
+        line.set_x2(europeCloseLine, bar_index)
+        line.set_y1(europeCloseLine, europeCloseLevel)
+        line.set_y2(europeCloseLine, europeCloseLevel)
+
+if isUsaAnchorCandle
+    usaOpenLevel := open
+    usaCloseLevel := close
+    usaAnchorYear := year
+    usaAnchorMonth := month
+    usaAnchorDay := dayofmonth
+    color usaAnchorColor = close >= open ? color.new(color.green, 0) : color.new(color.red, 0)
+    usaOpenLine := line.new(bar_index, usaOpenLevel, bar_index + 1, usaOpenLevel, extend=extend.none, color=usaAnchorColor, width=2)
+    usaCloseLine := line.new(bar_index, usaCloseLevel, bar_index + 1, usaCloseLevel, extend=extend.none, color=usaAnchorColor, width=2)
+else
+    bool usaSameAnchorDay = not na(usaAnchorYear) and year == usaAnchorYear and month == usaAnchorMonth and dayofmonth == usaAnchorDay
+    bool usaWindowStillOpen = hour < 14 or (hour == 14 and minute <= 30)
+    if not na(usaOpenLine) and usaSameAnchorDay and usaWindowStillOpen
+        line.set_x2(usaOpenLine, bar_index)
+        line.set_y1(usaOpenLine, usaOpenLevel)
+        line.set_y2(usaOpenLine, usaOpenLevel)
+
+    if not na(usaCloseLine) and usaSameAnchorDay and usaWindowStillOpen
+        line.set_x2(usaCloseLine, bar_index)
+        line.set_y1(usaCloseLine, usaCloseLevel)
+        line.set_y2(usaCloseLine, usaCloseLevel)
+
+bgcolor(isEuropeAnchorCandle ? color.new(color.orange, 85) : na, title="Europe Anchor Background")
+bgcolor(isUsaAnchorCandle ? color.new(color.blue, 85) : na, title="USA Anchor Background")
+
+plotshape(isEuropeAnchorCandle, title="Europe Anchor", location=location.abovebar, color=color.new(color.orange, 0), style=shape.labelup, text="Europe", size=size.tiny, textcolor=color.white)
+plotshape(isUsaAnchorCandle, title="USA Anchor", location=location.belowbar, color=color.new(color.blue, 0), style=shape.labeldown, text="USA", size=size.tiny, textcolor=color.white)
+
 // VWAP
 float vwapValue = ta.vwap(hlc3)
 plot(showVWAP ? vwapValue : na, "VWAP", color=color.new(color.blue, 0), linewidth=2)
+
+// Order block detection based on the reference logic
+flipBodySize = math.abs(close - open)
+validFlipBody = flipBodySize >= atrValue * obMinFlipAtr
+bullishOB = close[1] < open[1] and close > open and validFlipBody
+bearishOB = close[1] > open[1] and close < open and validFlipBody
+
+if showOrderBlocks and (bullishOB or bearishOB)
+    int direction = bullishOB ? 1 : -1
+    float top = high[1]
+    float bottom = low[1]
+    int leftTime = time[1]
+    int rightTime = time + barMs * 5
+    color bodyColor = direction == 1 ? obBullColor : obBearColor
+    float obSize = math.abs(top - bottom)
+    float volScore = volumeMA != 0 ? volume[1] / volumeMA : 1.0
+    float trendScore = direction == 1 and close > trendEMA ? 1.0 : direction == -1 and close < trendEMA ? 1.0 : 0.0
+    float qualityScore = obSize * 100 + volScore * 10 + trendScore * 20
+
+    box body = box.new(left=leftTime, right=rightTime, top=top, bottom=bottom, xloc=xloc.bar_time, bgcolor=color.new(bodyColor, 78), border_color=color.new(bodyColor, 25))
+    box.set_text(body, direction == 1 ? "Bull OB" : "Bear OB")
+    box.set_text_color(body, color.white)
+    box.set_text_halign(body, text.align_center)
+    box.set_text_valign(body, text.align_center)
+
+    array.push(obBodies, body)
+    array.push(obTops, top)
+    array.push(obBottoms, bottom)
+    array.push(obDirections, direction)
+    array.push(obBornBars, bar_index)
+    array.push(obLeftTimes, leftTime)
+    array.push(obMitigation, 0.0)
+    array.push(obQuality, qualityScore)
+
+    while array.size(obBodies) > obMaxVisible
+        box removedBody = array.shift(obBodies)
+        box.delete(removedBody)
+        array.shift(obTops)
+        array.shift(obBottoms)
+        array.shift(obDirections)
+        array.shift(obBornBars)
+        array.shift(obLeftTimes)
+        array.shift(obMitigation)
+        array.shift(obQuality)
+
+if showOrderBlocks and array.size(obBodies) > 0
+    for i = array.size(obBodies) - 1 to 0
+        box currentBody = array.get(obBodies, i)
+        int direction = array.get(obDirections, i)
+        float top = array.get(obTops, i)
+        float bottom = array.get(obBottoms, i)
+        bool touched = direction == 1 ? low <= top : high >= bottom
+        float mitigation = array.get(obMitigation, i)
+
+        if touched
+            float fillDistance = direction == 1 ? top - low : high - bottom
+            float zoneSize = math.max(top - bottom, syminfo.mintick)
+            mitigation := math.min(math.max(fillDistance / zoneSize, 0), 1)
+            array.set(obMitigation, i, mitigation)
+
+        box.set_right(currentBody, time + barMs * 25)
+        box.set_bgcolor(currentBody, color.new(direction == 1 ? obBullColor : obBearColor, touched ? 55 : 78))
+        box.set_border_color(currentBody, color.new(direction == 1 ? obBullColor : obBearColor, touched ? 35 : 25))
+        box.set_text(currentBody, mitigation >= 1 ? (direction == 1 ? "Bull OB Mitigated" : "Bear OB Mitigated") : (direction == 1 ? "Bull OB" : "Bear OB"))
+
+        if mitigation >= 1.0
+            box.delete(currentBody)
+            array.remove(obBodies, i)
+            array.remove(obTops, i)
+            array.remove(obBottoms, i)
+            array.remove(obDirections, i)
+            array.remove(obBornBars, i)
+            array.remove(obLeftTimes, i)
+            array.remove(obMitigation, i)
+            array.remove(obQuality, i)
 
 // Accumulation logic
 float morningAvgVol = ta.sma(volume, 60)
