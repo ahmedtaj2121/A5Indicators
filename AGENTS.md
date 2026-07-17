@@ -12,6 +12,7 @@ Use this project as a starter Pine Script workspace for TradingView indicators d
 - Avoid introducing duplicate variable names.
 - Keep input names descriptive and grouped logically.
 - Add comments when you change the core logic or add new signal conditions.
+- After accepted AI suggestions, commit the resulting changes promptly with a clear message.
 
 ## Suggested next improvements
 - Add alert conditions for breakout and breakdown events.
