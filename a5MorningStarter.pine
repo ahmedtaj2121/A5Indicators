@@ -1,0 +1,143 @@
+//@version=5
+indicator("Morning Bias Institutional Starter", overlay=true, shorttitle="MBIS", max_boxes_count=500, max_lines_count=500)
+
+// -----------------------------------------------------------------------------
+// Derived from a5Morning.txt as a cleaner TradingView starter project.
+// -----------------------------------------------------------------------------
+
+// Inputs
+showVWAP = input.bool(true, "Show VWAP")
+showAnchors = input.bool(true, "Show 4-Day Anchors")
+volThreshold = input.float(1.5, "Volume Threshold", minval=1.0, step=0.1)
+accumVolMult = input.float(1.2, "Accumulation Volume Multiplier", minval=0.5, step=0.1)
+trendLookback = input.int(8, "Trend Lookback", minval=3, maxval=20)
+decisionHour = input.int(14, "Decision Hour (24h)", minval=9, maxval=15)
+decisionMinute = input.int(57, "Decision Minute", minval=0, maxval=59)
+dashboardSize = input.string("normal", "Dashboard Size", options=["tiny", "small", "normal", "large"])
+
+// Session windows
+bool isMorningWindow = hour >= 9 and hour < 11
+bool isPreBlastWindow = hour == 14 and minute >= 30 and minute < 57
+bool isDecisionBar = hour == decisionHour and minute == decisionMinute
+
+// Previous day range (daily context)
+float prevDayHigh = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_on)
+float prevDayLow = request.security(syminfo.tickerid, "D", low[1], lookahead=barmerge.lookahead_on)
+
+// Morning bias state
+var string morningBias = "WAITING"
+var color morningColor = color.gray
+
+if isMorningWindow
+    if close > prevDayHigh
+        morningBias := "BULL BREAK"
+        morningColor := color.green
+    else if close < prevDayLow
+        morningBias := "BEAR BREAK"
+        morningColor := color.red
+    else
+        morningBias := "WAIT"
+        morningColor := color.gray
+else
+    morningBias := "OFF"
+    morningColor := color.gray
+
+// 4-day anchor range using rolling daily highs/lows
+var float dayHigh = na
+var float dayLow = na
+
+if ta.change(time("D"))
+    dayHigh := high
+    dayLow := low
+else
+    dayHigh := math.max(high, dayHigh)
+    dayLow := math.min(low, dayLow)
+
+var float[] anchorHighs = array.new_float()
+var float[] anchorLows = array.new_float()
+
+if hour == 15 and minute == 29
+    array.push(anchorHighs, dayHigh)
+    array.push(anchorLows, dayLow)
+    if array.size(anchorHighs) > 4
+        array.shift(anchorHighs)
+        array.shift(anchorLows)
+
+float refHigh = array.size(anchorHighs) > 0 ? array.max(anchorHighs) : na
+float refLow = array.size(anchorLows) > 0 ? array.min(anchorLows) : na
+float refMid = not na(refHigh) and not na(refLow) ? (refHigh + refLow) / 2 : na
+
+// Plot anchors
+plot(showAnchors and not na(refHigh) ? refHigh : na, "4-Day High Anchor", color=color.new(color.green, 0), style=plot.style_line, linewidth=2)
+plot(showAnchors and not na(refMid) ? refMid : na, "4-Day Mid Anchor", color=color.new(color.gray, 0), style=plot.style_line, linewidth=1)
+plot(showAnchors and not na(refLow) ? refLow : na, "4-Day Low Anchor", color=color.new(color.red, 0), style=plot.style_line, linewidth=2)
+
+// VWAP
+float vwapValue = ta.vwap(hlc3)
+plot(showVWAP ? vwapValue : na, "VWAP", color=color.new(color.blue, 0), linewidth=2)
+
+// Accumulation logic
+float morningAvgVol = ta.sma(volume, 60)
+bool accumulationVolActive = volume >= morningAvgVol * accumVolMult
+float microTrendDelta = ta.mom(close, trendLookback)
+var float accumulationScore = 0.0
+
+if isPreBlastWindow
+    if close > refMid
+        accumulationScore += accumulationVolActive ? 1.5 : 1.0
+    else if close < refMid
+        accumulationScore -= accumulationVolActive ? 1.5 : 1.0
+
+// Decision bar logic
+bool bullishConfluence = false
+bool bearishConfluence = false
+var string executionSignal = "COLLECTING"
+var color signalColor = color.gray
+
+if isDecisionBar and barstate.isconfirmed
+    bullishConfluence := close > refMid and microTrendDelta > 0 and accumulationScore >= 0.5
+    bearishConfluence := close < refMid and microTrendDelta < 0 and accumulationScore <= -0.5
+
+    if bullishConfluence
+        executionSignal := "LONG BIAS"
+        signalColor := color.green
+    else if bearishConfluence
+        executionSignal := "SHORT BIAS"
+        signalColor := color.red
+    else
+        executionSignal := "WAIT / CHOP"
+        signalColor := color.orange
+
+// Optional visual labels
+plotshape(isDecisionBar and bullishConfluence, title="Bullish Signal", location=location.belowbar, color=color.green, style=shape.triangleup, size=size.tiny)
+plotshape(isDecisionBar and bearishConfluence, title="Bearish Signal", location=location.abovebar, color=color.red, style=shape.triangledown, size=size.tiny)
+
+// Alerts
+alertcondition(bullishConfluence, title="Bullish Confluence", message="Bullish confluence at decision bar")
+alertcondition(bearishConfluence, title="Bearish Confluence", message="Bearish confluence at decision bar")
+
+// Global matrix table
+var table matrixTable = table.new(position.top_right, 3, 5, border_width=1, border_color=color.gray, bgcolor=color.new(color.black, 90))
+
+string dashboardTextSize = dashboardSize == "tiny" ? size.tiny : dashboardSize == "small" ? size.small : dashboardSize == "large" ? size.large : size.normal
+
+if barstate.islast
+    table.cell(matrixTable, 0, 0, "GLOBAL MATRIX", text_color=color.white, text_size=dashboardTextSize, bgcolor=color.new(color.blue, 20))
+    table.cell(matrixTable, 1, 0, "MORNING", text_color=color.white, text_size=dashboardTextSize, bgcolor=color.new(color.navy, 30))
+    table.cell(matrixTable, 2, 0, "US", text_color=color.white, text_size=dashboardTextSize, bgcolor=color.new(color.navy, 30))
+
+    table.cell(matrixTable, 0, 1, "BIAS", text_color=color.white, text_size=dashboardTextSize)
+    table.cell(matrixTable, 1, 1, morningBias, text_color=morningColor, text_size=dashboardTextSize, bgcolor=color.black)
+    table.cell(matrixTable, 2, 1, executionSignal, text_color=signalColor, text_size=dashboardTextSize, bgcolor=color.black)
+
+    table.cell(matrixTable, 0, 2, "VWAP", text_color=color.white, text_size=dashboardTextSize)
+    table.cell(matrixTable, 1, 2, close > ta.vwap(hlc3) ? "BULL" : "BEAR", text_color=close > ta.vwap(hlc3) ? color.green : color.red, text_size=dashboardTextSize, bgcolor=color.black)
+    table.cell(matrixTable, 2, 2, "STATE", text_color=color.white, text_size=dashboardTextSize, bgcolor=color.black)
+
+    table.cell(matrixTable, 0, 3, "ACCUM", text_color=color.white, text_size=dashboardTextSize)
+    table.cell(matrixTable, 1, 3, str.tostring(accumulationScore, "#.##"), text_color=color.white, text_size=dashboardTextSize, bgcolor=color.black)
+    table.cell(matrixTable, 2, 3, isDecisionBar ? "DECISION" : "WAIT", text_color=isDecisionBar ? color.yellow : color.gray, text_size=dashboardTextSize, bgcolor=color.black)
+
+    table.cell(matrixTable, 0, 4, "VOL", text_color=color.white, text_size=dashboardTextSize)
+    table.cell(matrixTable, 1, 4, str.tostring(volume, "#"), text_color=color.white, text_size=dashboardTextSize, bgcolor=color.black)
+    table.cell(matrixTable, 2, 4, bullishConfluence ? "LONG" : bearishConfluence ? "SHORT" : "WAIT", text_color=bullishConfluence ? color.green : bearishConfluence ? color.red : color.orange, text_size=dashboardTextSize, bgcolor=color.black)

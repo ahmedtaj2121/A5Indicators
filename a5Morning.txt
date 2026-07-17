@@ -1,0 +1,687 @@
+// © 2026 Gemini Collaborator
+//@version=5
+indicator("Institutional 4-Day Global Shift Intercept Engine v27", overlay = true, max_lines_count = 500, max_boxes_count = 500)
+
+// --------------------------------------------------------------------------------------------------------------------
+// MORNING FILTER ENGINE (Yesterday's 3:15 PM - 3:29 PM Anchor)
+// --------------------------------------------------------------------------------------------------------------------
+
+// 1. DATA CAPTURE (Looking at yesterday's closing window)
+bool isYesterdayClose = (dayofweek == dayofweek.tuesday or dayofweek == dayofweek.thursday) and (hour == 15 and minute >= 15 and minute <= 29)
+// Note: Use 'request.security' to get the previous day's high/low during that specific time
+var float yestCloseHigh = 0.0
+var float yestCloseLow  = 0.0
+
+if isYesterdayClose
+    yestCloseHigh := math.max(nz(yestCloseHigh), high)
+    yestCloseLow  := (yestCloseLow == 0.0) ? low : math.min(yestCloseLow, low)
+
+// 2. MORNING TRADE FILTER (Applying this to today's open)
+bool isMorningSession = (hour >= 9 and hour < 11) // Your preferred morning window
+bool isAboveYestRange = (close > yestCloseHigh)
+bool isBelowYestRange = (close < yestCloseLow)
+
+// 3. MORNING BIAS LOGIC
+string morningBias = "NEUTRAL"
+if isMorningSession
+    if isAboveYestRange
+        morningBias := "BULLISH BREAKOUT"
+    else if isBelowYestRange
+        morningBias := "BEARISH BREAKDOWN"
+// --------------------------------------------------------------------------------------------------------------------
+// CONFIGURATION INPUTS
+// --------------------------------------------------------------------------------------------------------------------
+float vol_threshold   = input.float(1.5, "Institutional Volume Multiplier (Blast)", minval=1.0, group="Institutional Setup")
+float accum_vol_mult  = input.float(1.2, "Pre-Blast Accumulation Vol Multiplier", minval=0.5, step=0.1, group="Institutional Setup")
+int trend_lookback    = input.int(8, "Pre-Blast Trend Smooth Lookback", minval=3, maxval=20, group="Institutional Setup")
+string asset_type     = input.string("NSE (Nifty Style)", "Expiry Cycle Setup", options=["NSE (Nifty Style)", "BSE (Sensex Style)"], group="Institutional Setup")
+
+// BACKTEST TARGET DATE PICKER
+string mode_select    = input.string("Live Radar", "Analysis Mode", options=["Live Radar", "Historical Backtest Day"], group="Historical Backtest Engine")
+int test_year         = input.int(2026, "Backtest Year", minval=2020, maxval=2030, group="Historical Backtest Engine")
+int test_month        = input.int(7, "Backtest Month", minval=1, maxval=12, group="Historical Backtest Engine")
+int test_day          = input.int(10, "Backtest Day", minval=1, maxval=31, group="Historical Backtest Engine")
+
+// LAYOUT, POSITIONING & FONT COLOR INPUTS
+string radar_size     = input.string("Small", "Command Center Size", options=["Small", "Normal", "Large"], group="Layout")
+string live_pos_input = input.string("Top Right", "Dashboard Position", options=["Top Right", "Top Left", "Bottom Right", "Bottom Left"], group="Layout")
+float label_offset    = input.float(15.0, "Blast Label Distance (Pts)", minval=0.0, step=5.0, group="Layout")
+
+// Customizable Font Colors
+color font_header     = input.color(#FFFFFF, "Matrix Header Font Color", group="Layout")
+color font_body_title = input.color(#FFFFFF, "Matrix Metric Names Font Color", group="Layout")
+color txt_high_lbl    = input.color(#00FF00, "High Anchor Label Font Color", group="Layout")
+color txt_mid_lbl     = input.color(#FFEB3B, "Mid Anchor Label Font Color", group="Layout")
+color txt_low_lbl     = input.color(#FF5252, "Low Anchor Label Font Color", group="Layout")
+
+// Custom Timeline Background Colors
+color color_1230_bg   = input.color(#FFEB3B5F, "12:30 Base Candle Color")
+color color_130_bg    = input.color(#00B0FF5F, "1:30 Checkpoint Candle Color")
+color color_pre_bg    = input.color(#E0F7FA5F, "2:30-2:50 Pre-Blast Prep Window")
+color color_blast_bg  = input.color(#9C27B05F, "3 PM Blast Window Color")
+color color_settle_bg = input.color(#00E6765F, "3:16-3:30 Settlement Block Color")
+
+string selected_size = radar_size == "Large" ? size.large : radar_size == "Normal" ? size.normal : size.small
+string live_position = live_pos_input == "Top Left" ? position.top_left : live_pos_input == "Bottom Right" ? position.bottom_right : live_pos_input == "Bottom Left" ? position.bottom_left : position.top_right
+
+// --------------------------------------------------------------------------------------------------------------------
+// VWAP INTEGRATION MODULE
+// --------------------------------------------------------------------------------------------------------------------
+group_vwap = "VWAP Settings"
+showVWAP   = input.bool(true, "Show VWAP", group=group_vwap)
+vwapColor  = input.color(color.rgb(59, 65, 255), "VWAP Color", group=group_vwap)
+vwapWidth  = input.int(2, "VWAP Width", minval=1, maxval=4, group=group_vwap)
+
+// Calculate VWAP
+float vwapValue = ta.vwap(hlc3)
+
+// Display VWAP (Only if enabled)
+plot(showVWAP ? vwapValue : na, title="VWAP", color=vwapColor, linewidth=vwapWidth)
+
+// --------------------------------------------------------------------------------------------------------------------
+// TIME WINDOW LOGIC & SESSION SEGMENTATION (IST)
+// --------------------------------------------------------------------------------------------------------------------
+bool is_target_backtest_day = (year == test_year and month == test_month and dayofmonth == test_day)
+bool is_historical_mode     = (mode_select == "Historical Backtest Day")
+
+bool is_morning_shift  = (hour == 9 and minute >= 15) or (hour > 9 and hour < 12) or (hour == 12 and minute < 30)
+bool is_europe_shift   = (hour == 12 and minute >= 30) or (hour == 13 and minute < 30)
+bool is_usa_shift      = (hour == 13 and minute >= 30) or (hour == 14 and minute < 30)
+
+bool is_1230_candle    = (hour == 12 and minute == 30)
+bool is_130_candle     = (hour == 13 and minute == 30)
+bool is_230_candle     = (hour == 14 and minute == 30)
+bool is_pre_blast_win  = (hour == 14 and minute > 30 and minute < 50)
+bool is_decision_bar   = (hour == 14 and minute == 57) 
+bool is_blast_window   = (hour == 14 and minute >= 55) or (hour == 15 and minute == 0)
+bool is_settle_window  = (hour == 15 and minute >= 16 and minute <= 30)
+
+// Condition to completely stop line execution after 3:15 PM
+bool clear_of_lines_cutoff = (hour == 15 and minute >= 15)
+
+bgcolor(is_1230_candle ? color_1230_bg : na, title="12:30 Anchor Bar")
+bgcolor(is_130_candle ? color_130_bg : na, title="1:30 Checkpoint Bar")
+bgcolor(is_pre_blast_win ? color_pre_bg : na, title="Pre-Blast Prep Window")
+bgcolor(is_blast_window ? color_blast_bg : na, title="3 PM Blast Zone")
+bgcolor(is_settle_window ? color_settle_bg : na, title="Settlement Zone")
+
+// --------------------------------------------------------------------------------------------------------------------
+// BIAS TRACKING VARIABLES FOR THE 3 COLUMNS
+// --------------------------------------------------------------------------------------------------------------------
+var float morning_open = na
+var float morning_close = na
+var float europe_open = na
+var float europe_close = na
+var float usa_open = na
+var float usa_close = na
+
+if ta.change(time("D"))
+    morning_open := na, morning_close := na
+    europe_open := na, europe_close := na
+    usa_open := na, usa_close := na
+
+if is_morning_shift
+    if na(morning_open)
+        morning_open := open
+    morning_close := close
+
+if is_europe_shift
+    if na(europe_open)
+        europe_open := open
+    europe_close := close
+
+if is_usa_shift
+    if na(usa_open)
+        usa_open := open
+    usa_close := close
+
+string morning_bias = na(morning_open) ? "WAITING..." : (morning_close >= morning_open ? "BULLISH 🟢" : "BEARISH 🔴")
+color morning_color = na(morning_open) ? #888888 : (morning_close >= morning_open ? #00FF00 : #FF5252)
+
+string europe_bias = na(europe_open) ? "WAITING..." : (europe_close >= europe_open ? "BULLISH 🟢" : "BEARISH 🔴")
+color europe_color = na(europe_open) ? #888888 : (europe_close >= europe_open ? #00FF00 : #FF5252)
+
+string usa_bias = na(usa_open) ? "WAITING..." : (usa_close >= usa_open ? "BULLISH 🟢" : "BEARISH 🔴")
+color usa_color = na(usa_open) ? #888888 : (usa_close >= usa_open ? #00FF00 : #FF5252)
+
+// --------------------------------------------------------------------------------------------------------------------
+// TRUE 4-DAY EXPIRY ROLLING RANGE MECHANICS
+// --------------------------------------------------------------------------------------------------------------------
+var float day_high = na
+var float day_low  = na
+
+if ta.change(time("D"))
+    day_high := high
+    day_low  := low
+else
+    day_high := math.max(high, day_high)
+    day_low  := math.min(low, day_low)
+
+var float[] nse_4day_highs = array.new_float(0)
+var float[] nse_4day_lows  = array.new_float(0)
+var float[] bse_4day_highs = array.new_float(0)
+var float[] bse_4day_lows  = array.new_float(0)
+
+bool is_nse_window = (dayofweek == dayofweek.wednesday or dayofweek == dayofweek.thursday or dayofweek == dayofweek.friday or dayofweek == dayofweek.monday or dayofweek == dayofweek.tuesday)
+bool is_bse_window = (dayofweek == dayofweek.friday or dayofweek == dayofweek.monday or dayofweek == dayofweek.tuesday or dayofweek == dayofweek.wednesday or dayofweek == dayofweek.thursday)
+
+if (hour == 15 and minute == 29)
+    if is_nse_window
+        array.push(nse_4day_highs, day_high)
+        array.push(nse_4day_lows, day_low)
+        if array.size(nse_4day_highs) > 4
+            array.shift(nse_4day_highs)
+            array.shift(nse_4day_lows)
+    if is_bse_window
+        array.push(bse_4day_highs, day_high)
+        array.push(bse_4day_lows, day_low)
+        if array.size(bse_4day_highs) > 4
+            array.shift(bse_4day_highs)
+            array.shift(bse_4day_lows)
+
+float reference_4day_max = na
+float reference_4day_min = na
+
+if asset_type == "NSE (Nifty Style)" and array.size(nse_4day_highs) >= 1
+    reference_4day_max := array.max(nse_4day_highs)
+    reference_4day_min := array.min(nse_4day_lows)
+else if asset_type == "BSE (Sensex Style)" and array.size(bse_4day_highs) >= 1
+    reference_4day_max := array.max(bse_4day_highs)
+    reference_4day_min := array.min(bse_4day_lows)
+
+float reference_4day_mid = not na(reference_4day_max) and not na(reference_4day_min) ? reference_4day_min + (reference_4day_max - reference_4day_min) / 2 : na
+float total_structural_distance = not na(reference_4day_max) and not na(reference_4day_min) ? reference_4day_max - reference_4day_min : 0.0
+
+plot(reference_4day_max, "4-Day High Anchor", color=color.new(#00FF00, 0), style=plot.style_line, linewidth=2)
+plot(reference_4day_mid, "4-Day Mid Anchor", color=color.new(#888888, 0), style=plot.style_line, linewidth=1)
+plot(reference_4day_min, "4-Day Low Anchor", color=color.new(#FF5252, 0), style=plot.style_line, linewidth=2)
+
+// --------------------------------------------------------------------------------------------------------------------
+// DYNAMIC REAL-TIME OBJECT LINES (PREVENTS OVERNIGHT DRIFT CONNECTIONS)
+// --------------------------------------------------------------------------------------------------------------------
+var float euro_high = na
+var float euro_low  = na
+var float usa_high  = na
+var float usa_low   = na
+
+var float euro_anchor_high = na
+var float euro_anchor_low  = na
+var float usa_anchor_high  = na
+var float usa_anchor_low   = na
+
+var color euro_line_color = color.gray
+var color usa_line_color = color.gray
+
+// Persistent Line Identity Handlers
+var line ln_euro_h  = na
+var line ln_euro_l  = na
+var line ln_usa_h   = na
+var line ln_usa_l   = na
+var line ln_piv_230h = na
+var line ln_piv_230l = na
+
+if ta.change(time("D"))
+    euro_high := na, euro_low := na
+    usa_high  := na, usa_low  := na
+    euro_anchor_high := na, euro_anchor_low := na
+    usa_anchor_high := na, usa_anchor_low := na
+    euro_line_color := color.gray
+    usa_line_color := color.gray
+    ln_euro_h := na, ln_euro_l := na
+    ln_usa_h  := na, ln_usa_l  := na
+    ln_piv_230h := na, ln_piv_230l := na
+
+// Track separate metrics for Europe using the 12:30 Anchor Candle boundaries
+if is_1230_candle
+    euro_anchor_high := high
+    euro_anchor_low  := low
+    euro_line_color  := (close >= open) ? color.green : color.red
+    ln_euro_h        := line.new(bar_index, euro_anchor_high, bar_index, euro_anchor_high, color=euro_line_color, width=2)
+    ln_euro_l        := line.new(bar_index, euro_anchor_low, bar_index, euro_anchor_low, color=euro_line_color, width=2)
+
+if is_europe_shift
+    euro_high := na(euro_high) ? high : math.max(high, euro_high)
+    euro_low  := na(euro_low) ? low : math.min(low, euro_low)
+
+// Track separate metrics for USA using the 1:30 Checkpoint Candle boundaries
+if is_130_candle
+    usa_anchor_high := high
+    usa_anchor_low  := low
+    usa_line_color  := (close >= open) ? color.green : color.red
+    ln_usa_h        := line.new(bar_index, usa_anchor_high, bar_index, usa_anchor_high, color=usa_line_color, width=2)
+    ln_usa_l        := line.new(bar_index, usa_anchor_low, bar_index, usa_anchor_low, color=usa_line_color, width=2)
+
+if is_usa_shift
+    usa_high := na(usa_high) ? high : math.max(high, usa_high)
+    usa_low  := na(usa_low) ? low : math.min(low, usa_low)
+
+// Real-Time Extension Loop to lengthen lines up until 3:15 PM precisely
+if not clear_of_lines_cutoff
+    if not na(ln_euro_h)
+        line.set_x2(ln_euro_h, bar_index)
+    if not na(ln_euro_l)
+        line.set_x2(ln_euro_l, bar_index)
+    if not na(ln_usa_h)
+        line.set_x2(ln_usa_h, bar_index)
+    if not na(ln_usa_l)
+        line.set_x2(ln_usa_l, bar_index)
+
+// --------------------------------------------------------------------------------------------------------------------
+// 14:30 INTRADAY PIVOT & DISTANCE LOGIC
+// --------------------------------------------------------------------------------------------------------------------
+var float pivot_230_high  = na
+var float pivot_230_low   = na
+var float pivot_230_mid   = na
+var float pivot_230_close = na
+
+if ta.change(time("D"))
+    pivot_230_high  := na
+    pivot_230_low   := na
+    pivot_230_mid   := na
+    pivot_230_close := na
+
+if is_230_candle
+    pivot_230_high  := high
+    pivot_230_low   := low
+    pivot_230_mid   := low + (high - low) / 2
+    pivot_230_close := close
+    ln_piv_230h     := line.new(bar_index, pivot_230_high, bar_index, pivot_230_high, color=color.new(#2196F3, 0), width=1)
+    ln_piv_230l     := line.new(bar_index, pivot_230_low, bar_index, pivot_230_low, color=color.new(#FF9800, 0), width=1)
+
+if not clear_of_lines_cutoff
+    if not na(ln_piv_230h)
+        line.set_x2(ln_piv_230h, bar_index)
+    if not na(ln_piv_230l)
+        line.set_x2(ln_piv_230l, bar_index)
+
+float distance_230_to_mid = not na(pivot_230_close) and not na(reference_4day_mid) ? math.abs(pivot_230_close - reference_4day_mid) : 0.0
+
+var label lbl_high  = na
+var label lbl_mid   = na
+var label lbl_low   = na
+
+if ta.change(time("D")) or barstate.islast
+    label.delete(lbl_high)
+    label.delete(lbl_mid)
+    label.delete(lbl_low)
+    
+    if not na(reference_4day_max) and not na(reference_4day_min) and not na(reference_4day_mid)
+        lbl_high := label.new(bar_index, reference_4day_max, text="High Anchor", style=label.style_label_left, color=color.new(#000000, 100), textcolor=txt_high_lbl, size=size.small)
+        lbl_mid  := label.new(bar_index, reference_4day_mid, text="Mid Anchor (Total Range: " + str.tostring(total_structural_distance, "#.#") + " Pts) | 2:30 Bar to Mid: " + str.tostring(distance_230_to_mid, "#.#") + " Pts", style=label.style_label_left, color=color.new(#000000, 100), textcolor=txt_mid_lbl, size=size.small)
+        lbl_low  := label.new(bar_index, reference_4day_min, text="Low Anchor", style=label.style_label_left, color=color.new(#000000, 100), textcolor=txt_low_lbl, size=size.small)
+
+// --------------------------------------------------------------------------------------------------------------------
+// 0. ADD THESE TO YOUR INPUTS SECTION (AT THE TOP)
+// --------------------------------------------------------------------------------------------------------------------
+int decision_hour = input.int(14, "Decision Hour (24h)", minval=9, maxval=15, group="Decision Engine Timing")
+int decision_min  = input.int(57, "Decision Minute", minval=0, maxval=59, group="Decision Engine Timing")
+
+// --------------------------------------------------------------------------------------------------------------------
+// 1. DEFINE THE TRIGGER (ADD THIS NEAR YOUR OTHER TIME VARIABLES)
+// --------------------------------------------------------------------------------------------------------------------
+//bool is_decision_bar = (hour == decision_hour and minute == decision_min)
+
+// --------------------------------------------------------------------------------------------------------------------
+// 2. PRE-BLAST CRITICAL PRESSURE METRIC TRACKING & DYNAMIC DELTA INTERCEPT
+// --------------------------------------------------------------------------------------------------------------------
+var float accumulation_score = 0.0
+var string tactical_execution_alert = "COLLECTING SHIFT DATA"
+var color tactical_alert_color = #888888
+
+float morning_avg_vol = ta.sma(volume, 60)
+bool accumulation_volume_active = (volume >= morning_avg_vol * accum_vol_mult)
+float micro_trend_delta = ta.mom(close, trend_lookback)
+
+if ta.change(time("D"))
+    accumulation_score := 0.0
+    tactical_execution_alert := "COLLECTING SHIFT DATA"
+    tactical_alert_color := #888888
+
+if is_pre_blast_win
+    float lower_wick = math.min(open, close) - low
+    float upper_wick = high - math.max(open, close)
+    
+    if not na(pivot_230_mid)
+        if close > pivot_230_mid
+            accumulation_score := accumulation_score + (accumulation_volume_active ? 1.5 : 1.0)
+        else
+            accumulation_score := accumulation_score - (accumulation_volume_active ? 1.5 : 1.0)
+            
+    if lower_wick > upper_wick
+        accumulation_score := accumulation_score + 0.5
+    else if upper_wick > lower_wick
+        accumulation_score := accumulation_score - 0.5
+
+// DYNAMIC EXECUTION MATRIX (Now triggers at your selected time)
+if is_decision_bar and barstate.isconfirmed
+    bool holds_above_usa_high  = (not na(usa_high) and close >= usa_high)
+    bool holds_below_usa_low   = (not na(usa_low) and close <= usa_low)
+    
+    bool aggressive_bullish_breakout = (not na(pivot_230_high) and close > pivot_230_high) and micro_trend_delta > 0
+    bool aggressive_bearish_breakdown = (not na(pivot_230_low) and close < pivot_230_low) and micro_trend_delta < 0
+    
+    if (holds_above_usa_high and micro_trend_delta > 0) or (aggressive_bullish_breakout and accumulation_score >= 1.0)
+        tactical_execution_alert := "CRITICAL BUY TARGET (CONFLUENCE SECURED)"
+        tactical_alert_color := #00FF00
+        label.new(bar_index, low - label_offset, text="▲\nBUY CONFLUENCE", style=label.style_label_up, color=#00FF00, textcolor=#000000, size=size.small)
+    else if aggressive_bullish_breakout or (accumulation_score >= 0.5 and close > reference_4day_mid)
+        tactical_execution_alert := "PROBABLE UPSIDE BLAST DETECTED"
+        tactical_alert_color := #4CAF50
+        label.new(bar_index, low - label_offset, text="▲\nUPSIDE BIAS", style=label.style_label_up, color=#4CAF50, textcolor=#FFFFFF, size=size.small)
+    else if (holds_below_usa_low and micro_trend_delta < 0) or (aggressive_bearish_breakdown and accumulation_score <= -1.0)
+        tactical_execution_alert := "CRITICAL SELL TARGET (CONFLUENCE SECURED)"
+        tactical_alert_color := #E040FB
+        label.new(bar_index, high + label_offset, text="▼\nSELL CONFLUENCE", style=label.style_label_down, color=#E040FB, textcolor=#FFFFFF, size=size.small)
+    else if aggressive_bearish_breakdown or (accumulation_score <= -0.5 and close < reference_4day_mid)
+        tactical_execution_alert := "PROBABLE DOWNSIDE FLUSH DETECTED"
+        tactical_alert_color := #FF5252
+        label.new(bar_index, high + label_offset, text="▼\nDOWNSIDE BIAS", style=label.style_label_down, color=#FF5252, textcolor=#FFFFFF, size=size.small)
+    else
+        tactical_execution_alert := "MEAN REVERSION EXPIRY TRAP BOUND"
+        tactical_alert_color := #FFEB3B
+        label.new(bar_index, high + label_offset, text="◆\nTRAP/CHOP", style=label.style_label_center, color=#FFEB3B, textcolor=#000000, size=size.small)
+
+// --------------------------------------------------------------------------------------------------------------------
+// PRE-BLAST CRITICAL PRESSURE METRIC TRACKING & 2:57 PM DELTA INTERCEPT
+// --------------------------------------------------------------------------------------------------------------------
+///var float accumulation_score = 0.0
+//var string tactical_execution_alert = "COLLECTING SHIFT DATA"
+//var color tactical_alert_color = #888888
+
+//float morning_avg_vol = ta.sma(volume, 60)
+//bool accumulation_volume_active = (volume >= morning_avg_vol * accum_vol_mult)
+//float micro_trend_delta = ta.mom(close, trend_lookback)
+
+//if ta.change(time("D"))
+   // accumulation_score := 0.0
+  //  tactical_execution_alert := "COLLECTING SHIFT DATA"
+  //  tactical_alert_color := #888888
+
+//if is_pre_blast_win
+  //  float lower_wick = math.min(open, close) - low
+  //  float upper_wick = high - math.max(open, close)
+    
+ //   if not na(pivot_230_mid)
+   //     if close > pivot_230_mid
+  //          accumulation_score := accumulation_score + (accumulation_volume_active ? 1.5 : 1.0)
+   //     else
+   //         accumulation_score := accumulation_score - (accumulation_volume_active ? 1.5 : 1.0)
+            
+  //  if lower_wick > upper_wick
+  //      accumulation_score := accumulation_score + 0.5
+ //   else if upper_wick > lower_wick
+ //       accumulation_score := accumulation_score - 0.5
+
+// 2:57 PM Execution Matrix Logic Upgraded for Aggressive 14:30 Breakout Intercepts
+if is_decision_bar
+    bool holds_above_usa_high  = (not na(usa_high) and close >= usa_high)
+    bool holds_below_usa_low   = (not na(usa_low) and close <= usa_low)
+    
+    bool aggressive_bullish_breakout = (not na(pivot_230_high) and close > pivot_230_high) and micro_trend_delta > 0
+    bool aggressive_bearish_breakdown = (not na(pivot_230_low) and close < pivot_230_low) and micro_trend_delta < 0
+    
+    if (holds_above_usa_high and micro_trend_delta > 0) or (aggressive_bullish_breakout and accumulation_score >= 1.0)
+        tactical_execution_alert := "CRITICAL BUY TARGET (CONFLUENCE SECURED)"
+        tactical_alert_color := #00FF00
+        label.new(bar_index, low - label_offset, text="▲\nBUY CONFLUENCE", style=label.style_label_up, color=#00FF00, textcolor=#000000, size=size.small)
+    else if aggressive_bullish_breakout or (accumulation_score >= 0.5 and close > reference_4day_mid)
+        tactical_execution_alert := "PROBABLE UPSIDE BLAST DETECTED"
+        tactical_alert_color := #4CAF50
+        label.new(bar_index, low - label_offset, text="▲\nUPSIDE BIAS", style=label.style_label_up, color=#4CAF50, textcolor=#FFFFFF, size=size.small)
+    else if (holds_below_usa_low and micro_trend_delta < 0) or (aggressive_bearish_breakdown and accumulation_score <= -1.0)
+        tactical_execution_alert := "CRITICAL SELL TARGET (CONFLUENCE SECURED)"
+        tactical_alert_color := #E040FB
+        label.new(bar_index, high + label_offset, text="▼\nSELL CONFLUENCE", style=label.style_label_down, color=#E040FB, textcolor=#FFFFFF, size=size.small)
+    else if aggressive_bearish_breakdown or (accumulation_score <= -0.5 and close < reference_4day_mid)
+        tactical_execution_alert := "PROBABLE DOWNSIDE FLUSH DETECTED"
+        tactical_alert_color := #FF5252
+        label.new(bar_index, high + label_offset, text="▼\nDOWNSIDE BIAS", style=label.style_label_down, color=#FF5252, textcolor=#FFFFFF, size=size.small)
+    else
+        tactical_execution_alert := "MEAN REVERSION EXPIRY TRAP BOUND"
+        tactical_alert_color := #FFEB3B
+        label.new(bar_index, high + label_offset, text="◆\nTRAP/CHOP", style=label.style_label_center, color=#FFEB3B, textcolor=#000000, size=size.small)
+
+// --------------------------------------------------------------------------------------------------------------------
+// INSTITUTIONAL BLAST DETECTION (3:00 PM ACTUALS)
+// --------------------------------------------------------------------------------------------------------------------
+float avg_volume = ta.sma(volume[1], 15)
+bool volume_spike = volume >= (avg_volume * vol_threshold)
+float candle_spread = high - low
+float body_spread = math.abs(close - open)
+bool high_conviction = candle_spread > 0 and (body_spread / candle_spread) >= 0.70
+
+bool blast_long  = is_blast_window and (close > open) and volume_spike and high_conviction
+bool blast_short = is_blast_window and (close < open) and volume_spike and high_conviction
+
+var string blast_state   = "NO BLAST DETECTED"
+var string next_day_bias = "NEUTRAL"
+var color  bias_color    = #FFFFFF
+
+if blast_long
+    blast_state := "BULLISH BLAST 🚀"
+if blast_short
+    blast_state := "BEARISH BLAST 📉"
+
+if is_settle_window
+    bool clear_of_230_high = (not na(pivot_230_high) and close > pivot_230_high)
+    bool clear_of_230_low  = (not na(pivot_230_low) and close < pivot_230_low)
+    bool macro_breakout_high = (not na(reference_4day_max) and close >= reference_4day_max)
+    bool macro_breakout_low  = (not na(reference_4day_min) and close <= reference_4day_min)
+    
+    if clear_of_230_high and macro_breakout_high
+        next_day_bias := "ULTRA BULLISH (4-DAY BREAKOUT)"
+        bias_color    := #00FF00
+    else if clear_of_230_high
+        next_day_bias := "AGGRESSIVE BULLISH"
+        bias_color    := #4CAF50
+    else if clear_of_230_low and macro_breakout_low
+        next_day_bias := "ULTRA BEARISH (4-DAY BREAKDOWN)"
+        bias_color    := #800000
+    else if clear_of_230_low
+        next_day_bias := "AGGRESSIVE BEARISH"
+        bias_color    := #FF5252
+    else
+        next_day_bias := "CHOPPY / INSIDE RANGE"
+        bias_color    := #FFEB3B
+
+if ta.change(time("D"))
+    blast_state := "NO BLAST DETECTED"
+
+// --------------------------------------------------------------------------------------------------------------------
+// MEMORY STORAGE FOR HISTORICAL LOOKBACK MODE
+// --------------------------------------------------------------------------------------------------------------------
+var float saved_4day_high = na
+var float saved_4day_low  = na
+var string saved_predict   = "COLLECTING SHIFT DATA"
+var color saved_pred_color = #888888
+var string saved_blast    = "NO BLAST DETECTED"
+var string saved_bias     = "NEUTRAL"
+var color saved_color     = #FFFFFF
+
+if is_target_backtest_day and (hour == 15 and minute == 28)
+    saved_4day_high  := reference_4day_max
+    saved_4day_low   := reference_4day_min
+    saved_predict    := tactical_execution_alert
+    saved_pred_color := tactical_alert_color
+    saved_blast      := blast_state
+    saved_bias       := next_day_bias
+    saved_color      := bias_color
+
+// --------------------------------------------------------------------------------------------------------------------
+// COMMAND PANEL DISPLAYS - 3-COLUMNS MATRIX LAYOUT
+// --------------------------------------------------------------------------------------------------------------------
+var table live_panel = table.new(live_position, 3, 9, bgcolor=color.new(#000000, 10), border_width=1, border_color=#888888)
+
+if barstate.islast or is_target_backtest_day
+    string header_title = is_historical_mode ? "BACKTEST DATA" : "GLOBAL SHIFT ENGINE MATRIX"
+    string displayed_4day = is_historical_mode ? ("Max: " + str.tostring(saved_4day_high, "#.#") + " | Min: " + str.tostring(saved_4day_low, "#.#")) : ("Max: " + str.tostring(reference_4day_max, "#.#") + " | Min: " + str.tostring(reference_4day_min, "#.#"))
+    string displayed_pred = is_historical_mode ? saved_predict : tactical_execution_alert
+    color displayed_pcolor = is_historical_mode ? saved_pred_color : tactical_alert_color
+    string displayed_blast = is_historical_mode ? saved_blast : blast_state
+    string displayed_bias = is_historical_mode ? saved_bias : next_day_bias
+    color displayed_color = is_historical_mode ? saved_color : bias_color
+    
+    color header_bg = is_historical_mode ? #9C27B0 : #2196F3
+    
+    table.cell(live_panel, 0, 0, header_title, text_color=font_header, text_size=selected_size, bgcolor=header_bg)
+    table.cell(live_panel, 1, 0, is_historical_mode ? ("DATE: " + str.tostring(test_day) + "/" + str.tostring(test_month)) : "REAL-TIME BLOCKS", text_color=font_header, text_size=selected_size, bgcolor=header_bg)
+    table.cell(live_panel, 2, 0, "TUNING: V27 ACTIVE", text_color=font_header, text_size=selected_size, bgcolor=header_bg)
+    
+    table.cell(live_panel, 0, 1, "4-Day Cycle Bounds", text_color=font_body_title, text_size=selected_size)
+    table.cell(live_panel, 1, 1, displayed_4day, text_color=#FFEB3B, text_size=selected_size)
+    table.cell(live_panel, 2, 1, "Dist: " + str.tostring(total_structural_distance, "#.#") + " Pts", text_color=#00E5FF, text_size=selected_size)
+
+    table.cell(live_panel, 0, 2, "SESSION 1: Morning", text_color=#FFFFFF, text_size=selected_size, bgcolor=#1A237E)
+    table.cell(live_panel, 1, 2, "SESSION 2: Europe", text_color=#FFFFFF, text_size=selected_size, bgcolor=#0D47A1)
+    table.cell(live_panel, 2, 2, "SESSION 3: US Shift", text_color=#FFFFFF, text_size=selected_size, bgcolor=#01579B)
+
+    table.cell(live_panel, 0, 3, "Timeline: 9:15 - 12:29", text_color=font_body_title, text_size=selected_size)
+    table.cell(live_panel, 1, 3, "Timeline: 12:30 - 1:29", text_color=font_body_title, text_size=selected_size)
+    table.cell(live_panel, 2, 3, "Timeline: 1:30 - 2:30", text_color=font_body_title, text_size=selected_size)
+
+    table.cell(live_panel, 0, 4, morning_bias, text_color=morning_color, text_size=selected_size)
+    table.cell(live_panel, 1, 4, europe_bias, text_color=europe_color, text_size=selected_size)
+    table.cell(live_panel, 2, 4, usa_bias, text_color=usa_color, text_size=selected_size)
+    
+    table.cell(live_panel, 0, 5, "2:57 PM SUGGESTION ENGINE", text_color=#000000, text_size=selected_size, bgcolor=#FFEB3B)
+    table.cell(live_panel, 1, 5, displayed_pred, text_color=displayed_pcolor, text_size=selected_size, bgcolor=color.new(#000000, 40))
+    table.cell(live_panel, 2, 5, "Score: " + str.tostring(accumulation_score, "#.#"), text_color=#FFFFFF, text_size=selected_size)
+
+    table.cell(live_panel, 0, 6, "Euro H/L Bounds", text_color=font_body_title, text_size=selected_size)
+    table.cell(live_panel, 1, 6, "H: " + str.tostring(euro_high, "#.#") + " | L: " + str.tostring(euro_low, "#.#"), text_color=#FFEB3B, text_size=selected_size)
+    table.cell(live_panel, 2, 6, "US H/L: " + str.tostring(usa_high, "#.#"), text_color=#FF9800, text_size=selected_size)
+    
+    table.cell(live_panel, 0, 7, "3:00 PM Blast Status", text_color=font_body_title, text_size=selected_size)
+    table.cell(live_panel, 1, 7, displayed_blast, text_color=str.contains(displayed_blast, "BULL") ? #00FF00 : str.contains(displayed_blast, "BEAR") ? #FF5252 : #888888, text_size=selected_size)
+    table.cell(live_panel, 2, 7, "Vol Threshold Ok", text_color=#00E676, text_size=selected_size)
+    
+    table.cell(live_panel, 0, 8, "Next-Day Bias Forecast", text_color=font_body_title, text_size=selected_size)
+    table.cell(live_panel, 1, 8, displayed_bias, text_color=displayed_color, text_size=selected_size)
+    table.cell(live_panel, 2, 8, "Settlement Final", text_color=#FFFFFF, text_size=selected_size)
+
+// Plot actual blast markers with custom distance offsets
+if blast_long
+    label.new(bar_index, low - label_offset, text="🚀 BLAST\nLONG", style=label.style_label_up, color=#00FF00, textcolor=#000000, size=size.small, yloc=yloc.price)
+if blast_short
+    label.new(bar_index, high + label_offset, text="📉 BLAST\nSHORT", style=label.style_label_down, color=#FF5252, textcolor=#FFFFFF, size=size.small, yloc=yloc.price)
+
+// --------------------------------------------------------------------------------------------------------------------
+// STRICT FIRST TUESDAY CAPTURE (Corrected)
+// --------------------------------------------------------------------------------------------------------------------
+var float mon_eur_h = na
+var float mon_eur_l = na
+var int   last_captured_month = 0
+
+// Reset when the month changes 
+if month != last_captured_month
+    mon_eur_h := na
+    mon_eur_l := na
+    last_captured_month := month
+
+// Strictly look for Tuesday AND the first 7 days of the month
+// By checking 'na(mon_eur_h)', we ensure we stop looking once we find the first one
+if dayofweek == dayofweek.tuesday and dayofmonth <= 7 and na(mon_eur_h)
+    mon_eur_h := high
+    mon_eur_l := low
+
+// Plotting the lines
+plot(mon_eur_h, "Monthly High", color=color.new(color.green, 0), style=plot.style_linebr, linewidth=2)
+plot(mon_eur_l, "Monthly Low",  color=color.new(color.red, 0), style=plot.style_linebr, linewidth=2)
+// --------------------------------------------------------------------------------------------------------------------
+// MASTER ENGINE: CONSOLIDATED MORNING & EXPIRY LOGIC
+// --------------------------------------------------------------------------------------------------------------------
+// ----------------------------------------------------------------------------------------------------
+// SECTION 1: GLOBAL DECLARATIONS (Initialize ONCE here)
+// ----------------------------------------------------------------------------------------------------
+string finalDecision = "NO TRADE"
+color  decCol        = color.gray
+string mBias         = "WAIT"
+color  mBiasCol      = color.gray
+string vwapStatus    = "NEUTRAL"
+string obStatus      = "WAIT"
+string midStatus     = "NEUTRAL"
+float  anchorMid     = ta.sma(close, 4) // Defined globally so all sections can see it
+float val_CurrRng = ta.atr(14) // Calculates the current volatility/range
+float in_lblDist  = input.float(1.0, "Label Distance Multiplier", minval=0.1, step=0.1, group="Label Settings")
+// ----------------------------------------------------------------------------------------------------
+// SECTION 2: INPUTS & DATA
+// ----------------------------------------------------------------------------------------------------
+float  yest_High = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_on)
+float  yest_Low  = request.security(syminfo.tickerid, "D", low[1], lookahead=barmerge.lookahead_on)
+bool   isMorning = (hour >= 9 and hour < 11)
+
+// ----------------------------------------------------------------------------------------------------
+// SECTION 3: LOGIC ENGINE
+// ----------------------------------------------------------------------------------------------------
+// Update values using := (not =)
+vwapStatus := close > ta.vwap(hlc3) ? "BULL" : "BEAR"
+midStatus  := close > anchorMid ? "BULL" : "BEAR"
+
+if isMorning
+    if close > yest_High
+        mBias    := "BULL BREAK"
+        mBiasCol := color.green
+    else if close < yest_Low
+        mBias    := "BEAR BREAK"
+        mBiasCol := color.red
+    else
+        mBias    := "WAIT"
+        mBiasCol := color.gray
+else
+    mBias    := "OFF"
+    mBiasCol := color.gray
+
+// Define finalDecision logic
+if (vwapStatus == "BULL" and midStatus == "BULL")
+    finalDecision := "LONG BIAS"
+    decCol        := color.green
+else if (vwapStatus == "BEAR" and midStatus == "BEAR")
+    finalDecision := "SHORT BIAS"
+    decCol        := color.red
+else
+    finalDecision := "NO TRADE"
+    decCol        := color.gray
+
+// ----------------------------------------------------------------------------------------------------
+// SECTION 4: DASHBOARD & CONTROLLED LABELS
+// ----------------------------------------------------------------------------------------------------
+
+// 1. Dashboard Table
+var table cTable = table.new(position.bottom_right, 2, 6, border_width=1, border_color=color.gray, bgcolor=color.black)
+
+if barstate.islast
+    table.cell(cTable, 0, 0, "METRIC", text_color=color.white), table.cell(cTable, 1, 0, "STATUS", text_color=color.white)
+    table.cell(cTable, 0, 1, "VWAP", text_color=color.white), table.cell(cTable, 1, 1, vwapStatus, bgcolor=vwapStatus == "BULL" ? color.green : color.red)
+    table.cell(cTable, 0, 2, "MORNING", text_color=color.white), table.cell(cTable, 1, 2, mBias, bgcolor=mBiasCol)
+    table.cell(cTable, 0, 3, "FINAL BIAS", text_color=color.white), table.cell(cTable, 1, 3, finalDecision, bgcolor=decCol)
+
+// 2. Label Engine with Distance Control
+if isMorning and (mBias != mBias[1])
+    string lblText = mBias + "\n" + str.tostring(close, format.mintick)
+    
+    // Y-coordinate math: Uses in_lblDist to push the label away from the candle
+    float yPos = (mBias == "BULL BREAK" ? (low - (val_CurrRng * in_lblDist)) : (high + (val_CurrRng * in_lblDist)))
+    
+    label.new(
+         x=bar_index, 
+         y=yPos, 
+         text=lblText, 
+         color=mBiasCol, 
+         textcolor=color.white, 
+         style=(mBias == "BULL BREAK" ? label.style_label_up : label.style_label_down), 
+         size=size.small
+         )
+
+        // SIGNAL QUALITY GRADER
+f_getQuality(float score, bool isBreakout) =>
+    float total = math.abs(score)
+    string grade = "C"
+    if (total >= 2.0 and isBreakout)
+        grade := "A++"
+    else if (total >= 1.0 and isBreakout)
+        grade := "A+"
+    else if (total >= 0.5)
+        grade := "A"
+    else
+        grade := "B"
+    grade
