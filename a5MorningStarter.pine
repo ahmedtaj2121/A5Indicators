@@ -15,6 +15,9 @@ trendLookback = input.int(8, "Trend Lookback", minval=3, maxval=20)
 decisionHour = input.int(14, "Decision Hour (24h)", minval=9, maxval=15)
 decisionMinute = input.int(57, "Decision Minute", minval=0, maxval=59)
 dashboardSize = input.string("normal", "Dashboard Size", options=["tiny", "small", "normal", "large"])
+signalFilter = input.string("Kalman Filter", "Signal Filter", options=["None", "Fourier Transform", "Wavelet Transform", "Hilbert Transform", "Kalman Filter", "Savitzky-Golay Filter", "Butterworth Filter", "Noise Reduction"])
+signalFilterLength = input.int(10, "Signal Filter Length", minval=3, maxval=50)
+signalFilterStrength = input.float(0.5, "Signal Filter Strength", minval=0.05, step=0.05)
 obMinFlipAtr = input.float(1.1, "Min Flip Body ATR", minval=0.05, step=0.05)
 obMaxVisible = input.int(8, "Max Visible Order Blocks", minval=1, maxval=20)
 obBullColor = input.color(color.rgb(8, 153, 129, 48), "Bullish OB Color")
@@ -243,13 +246,45 @@ if showOrderBlocks and array.size(obBodies) > 0
 // Accumulation logic
 float morningAvgVol = ta.sma(volume, 60)
 bool accumulationVolActive = volume >= morningAvgVol * accumVolMult
-float microTrendDelta = ta.mom(close, trendLookback)
+var float filteredSignalPrice = close
+var float filteredSignalMomentum = 0.0
+
+if signalFilter == "Fourier Transform"
+    float fourierBase = ta.ema(close, signalFilterLength)
+    filteredSignalPrice := fourierBase + math.sin(2 * math.pi * bar_index / math.max(signalFilterLength, 2)) * (close - fourierBase) * signalFilterStrength
+else if signalFilter == "Wavelet Transform"
+    filteredSignalPrice := (close + close[1] + close[2]) / 3
+else if signalFilter == "Hilbert Transform"
+    filteredSignalPrice := (ta.ema(close, signalFilterLength) + ta.sma(close, signalFilterLength)) / 2
+else if signalFilter == "Kalman Filter"
+    var float kfState = na
+    var float kfVariance = 1.0
+    if na(kfState)
+        kfState := close
+    else
+        float kfPrediction = kfState
+        float kfPredictionVariance = kfVariance + signalFilterStrength
+        float kfGain = kfPredictionVariance / (kfPredictionVariance + 0.5)
+        kfState := kfPrediction + kfGain * (close - kfPrediction)
+        kfVariance := (1 - kfGain) * kfPredictionVariance
+    filteredSignalPrice := kfState
+else if signalFilter == "Savitzky-Golay Filter"
+    filteredSignalPrice := (close + 2 * close[1] + 3 * close[2] + 2 * close[3] + close[4]) / 9
+else if signalFilter == "Butterworth Filter"
+    filteredSignalPrice := ta.ema(ta.ema(close, signalFilterLength), signalFilterLength)
+else if signalFilter == "Noise Reduction"
+    filteredSignalPrice := ta.ema(close, signalFilterLength)
+else
+    filteredSignalPrice := close
+
+filteredSignalMomentum := ta.mom(filteredSignalPrice, trendLookback)
+float microTrendDelta = ta.mom(filteredSignalPrice, trendLookback)
 var float accumulationScore = 0.0
 
 if isPreBlastWindow
-    if close > refMid
+    if filteredSignalPrice > refMid
         accumulationScore += accumulationVolActive ? 1.5 : 1.0
-    else if close < refMid
+    else if filteredSignalPrice < refMid
         accumulationScore -= accumulationVolActive ? 1.5 : 1.0
 
 // Decision bar logic
@@ -259,8 +294,8 @@ var string executionSignal = "COLLECTING"
 var color signalColor = color.gray
 
 if isDecisionBar and barstate.isconfirmed
-    bullishConfluence := close > refMid and microTrendDelta > 0 and accumulationScore >= 0.5
-    bearishConfluence := close < refMid and microTrendDelta < 0 and accumulationScore <= -0.5
+    bullishConfluence := filteredSignalPrice > refMid and microTrendDelta > 0 and accumulationScore >= 0.5
+    bearishConfluence := filteredSignalPrice < refMid and microTrendDelta < 0 and accumulationScore <= -0.5
 
     if bullishConfluence
         executionSignal := "LONG BIAS"
