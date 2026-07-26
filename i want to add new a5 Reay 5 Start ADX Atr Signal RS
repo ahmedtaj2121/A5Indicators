@@ -1,0 +1,153 @@
+// This displays Pure Range Shift Structure with Power, ADX, and ATR metrics at line start plus a Live Dashboard Table
+//@version=6
+indicator("A5 Ready 5Star 1 Min Signal ADX ATR Power Intraday Range Shift Line Metrics + Dashboard", overlay = true, max_labels_count = 500)
+
+// --------------------------------------------------------------------------------------------------------------------}
+// ?? ???????? ????????????
+// --------------------------------------------------------------------------------------------------------------------{
+int    length        = input.int(55, "Range Shift Length", group="Range Shift")
+color  color_shiftUp = input.color(color.rgb(36, 213, 128), "", inline = "col", group="Range Shift")
+color  color_shiftDn = input.color(color.rgb(225, 43, 43), "", inline = "col", group="Range Shift")
+
+int    lookbackBars  = input.int(30, "Volume Lookback Length", group="Volume Dominance")
+int    adxLen        = input.int(14, "ADX Length", group="Trend Filters")
+int    atrLen        = input.int(14, "ATR Length", group="Trend Filters")
+
+color  buyLblColor   = input.color(color.green, "Bullish Line Label Color", group="Label Styling")
+color  sellLblColor  = input.color(color.red, "Bearish Line Label Color", group="Label Styling")
+color  lblTextColor  = input.color(color.white, "Label Text Color", group="Label Styling")
+float  lblDistance   = input.float(1.5, "Label Distance Offset (ATR Multiplier)", minval=0.5, maxval=5.0, step=0.25, group="Label Styling")
+
+// --------------------------------------------------------------------------------------------------------------------}
+// ??  TECHNICAL INDICATORS (ADX, ATR)
+// --------------------------------------------------------------------------------------------------------------------{
+[diPlus, diMinus, adxVal] = ta.dmi(adxLen, adxLen)
+float atrVal = ta.atr(atrLen)
+
+// --------------------------------------------------------------------------------------------------------------------}
+// ?? RANGE SHIFT & VOLUME DOMINANCE CALCULATIONS
+// --------------------------------------------------------------------------------------------------------------------{
+var level       = float(na)
+float hma1      = ta.hma(close, length)
+float hma2      = hma1[5]
+
+if ta.crossover(hma1, hma2)
+    level := low
+if ta.crossunder(hma1, hma2)
+    level := high
+
+color shift_col = close < level ? color_shiftDn : color_shiftUp
+
+// Accurate Intra-bar Volume Weighting
+float barBuyVol  = (high - low) > 0 ? volume * ((close - low) / (high - low)) : volume / 2
+float barSellVol = (high - low) > 0 ? volume * ((high - close) / (high - low)) : volume / 2
+
+if close == open
+    barBuyVol  := volume / 2
+    barSellVol := volume / 2
+
+float rollingBuyVol   = math.sum(barBuyVol, lookbackBars)
+float rollingSellVol  = math.sum(barSellVol, lookbackBars)
+float totalRollingVol = rollingBuyVol + rollingSellVol
+float buyerDominancePct = totalRollingVol > 0 ? (rollingBuyVol / totalRollingVol) * 100 : 50.0
+float sellerDominancePct = 100.0 - buyerDominancePct
+
+// Detect exact bar where Range Shift line changes/starts
+bool shiftChanged = level != level[1]
+bool isBullishShift = close > level
+
+// --------------------------------------------------------------------------------------------------------------------}
+// ?? VISUALIZATION (Range Shift Lines + Metrics at Start + Dashboard Table)
+// --------------------------------------------------------------------------------------------------------------------{
+plot(level != level[1] ? na : level, "Market Shift Levels", color = bar_index % 2 == 0 ? color(na) : chart.fg_color, style = plot.style_linebr)
+
+barcolor(shift_col, title = "Bar Color")
+
+// Display Power, ADX, and ATR right at the moment a new Range Shift level starts (Filtered for ADX > 25)
+if shiftChanged and adxVal > 25
+    if isBullishShift
+        string buyText = "BULLISH SHIFT\nPower: " + str.tostring(buyerDominancePct, "#.##") + "%\nADX: " + str.tostring(adxVal, "#.##") + "\nATR: " + str.tostring(atrVal, "#.##")
+        label.new(bar_index, low - (atrVal * lblDistance), text = buyText, color = buyLblColor, textcolor = lblTextColor, style = label.style_label_up, force_overlay = true)
+    else
+        string sellText = "BEARISH SHIFT\nPower: " + str.tostring(sellerDominancePct, "#.##") + "%\nADX: " + str.tostring(adxVal, "#.##") + "\nATR: " + str.tostring(atrVal, "#.##")
+        label.new(bar_index, high + (atrVal * lblDistance), text = sellText, color = sellLblColor, textcolor = lblTextColor, style = label.style_label_down, force_overlay = true)
+
+// Dynamic Live Dashboard Table (Showing Buyer Power, Seller Power, and ADX/ATR Status)
+var table liveDashboard = table.new(position = position.top_right, columns = 2, rows = 3, bgcolor = color.new(color.black, 20), border_color = color.gray, border_width = 1)
+if barstate.islast
+    bool isBuyerWinning = buyerDominancePct >= 50.0
+    string powerTitle   = isBuyerWinning ? "Intraday Buyer Power" : "Intraday Seller Power"
+    color  powerColor   = isBuyerWinning ? color.green : color.red
+    float  displayPower = isBuyerWinning ? buyerDominancePct : sellerDominancePct
+
+    // Row 0: Dominant Power Percentage
+    table.cell(liveDashboard, 0, 0, powerTitle, text_color = color.white, bgcolor = powerColor)
+    table.cell(liveDashboard, 1, 0, str.tostring(displayPower, "#.##") + "%", text_color = color.white, bgcolor = powerColor)
+    
+    // Row 1: Trend ADX Value
+    table.cell(liveDashboard, 0, 1, "Trend ADX", text_color = color.white, bgcolor = color.gray)
+    table.cell(liveDashboard, 1, 1, str.tostring(adxVal, "#.##"), text_color = color.white, bgcolor = color.gray)
+    
+    // Row 2: Volatility ATR Value
+    table.cell(liveDashboard, 0, 2, "Volatility ATR", text_color = color.white, bgcolor = color.navy)
+    table.cell(liveDashboard, 1, 2, str.tostring(atrVal, "#.##"), text_color = color.white, bgcolor = color.navy)
+
+// --------------------------------------------------------------------------------------------------------------------
+// ?? SIMPLE DAILY PIVOT POINTS
+// --------------------------------------------------------------------------------------------------------------------
+groupPivot = "Simple Pivot"
+
+showPivot = input.bool(true, "Show Pivot", group = groupPivot)
+showPDH   = input.bool(true, "Show Previous Day High", group = groupPivot)
+showPDL   = input.bool(true, "Show Previous Day Low", group = groupPivot)
+showR1    = input.bool(true, "Show R1", group = groupPivot)
+showR2    = input.bool(true, "Show R2", group = groupPivot)
+showR3    = input.bool(false, "Show R3", group = groupPivot)
+showR4    = input.bool(false, "Show R4", group = groupPivot)
+showR5    = input.bool(false, "Show R5", group = groupPivot)
+showS1    = input.bool(true, "Show S1", group = groupPivot)
+showS2    = input.bool(true, "Show S2", group = groupPivot)
+showS3    = input.bool(false, "Show S3", group = groupPivot)
+showS4    = input.bool(false, "Show S4", group = groupPivot)
+showS5    = input.bool(false, "Show S5", group = groupPivot)
+
+// Previous Day OHLC
+pdHigh  = request.security(syminfo.tickerid, "D", high[1],  lookahead = barmerge.lookahead_on)
+pdLow   = request.security(syminfo.tickerid, "D", low[1],   lookahead = barmerge.lookahead_on)
+pdClose = request.security(syminfo.tickerid, "D", close[1], lookahead = barmerge.lookahead_on)
+
+// Pivot Calculations
+pivot = (pdHigh + pdLow + pdClose) / 3.0
+
+r1 = (2 * pivot) - pdLow
+s1 = (2 * pivot) - pdHigh
+
+r2 = pivot + (pdHigh - pdLow)
+s2 = pivot - (pdHigh - pdLow)
+
+r3 = pdHigh + 2 * (pivot - pdLow)
+s3 = pdLow - 2 * (pdHigh - pivot)
+
+r4 = pdHigh + 3 * (pivot - pdLow)
+s4 = pdLow - 3 * (pdHigh - pivot)
+
+r5 = pdHigh + 4 * (pivot - pdLow)
+s5 = pdLow - 4 * (pdHigh - pivot)
+
+// Plot Levels
+plot(showPDH ? pdHigh : na, "PD High", color=color.blue, linewidth=2)
+plot(showPDL ? pdLow : na, "PD Low", color=color.blue, linewidth=2)
+
+plot(showPivot ? pivot : na, "Pivot", color=color.orange, linewidth=2)
+
+plot(showR1 ? r1 : na, "R1", color=color.green)
+plot(showR2 ? r2 : na, "R2", color=color.green)
+plot(showR3 ? r3 : na, "R3", color=color.green)
+plot(showR4 ? r4 : na, "R4", color=color.green)
+plot(showR5 ? r5 : na, "R5", color=color.green)
+
+plot(showS1 ? s1 : na, "S1", color=color.red)
+plot(showS2 ? s2 : na, "S2", color=color.red)
+plot(showS3 ? s3 : na, "S3", color=color.red)
+plot(showS4 ? s4 : na, "S4", color=color.red)
+plot(showS5 ? s5 : na, "S5", color=color.red)
