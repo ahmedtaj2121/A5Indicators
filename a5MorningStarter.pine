@@ -278,6 +278,10 @@ else
     filteredSignalPrice := close
 
 filteredSignalMomentum := ta.mom(filteredSignalPrice, trendLookback)
+float emaFast = ta.ema(filteredSignalPrice, 10)
+float emaSlow = ta.ema(filteredSignalPrice, 21)
+bool emaBuySignal = ta.crossover(emaFast, emaSlow)
+bool emaSellSignal = ta.crossunder(emaFast, emaSlow)
 float microTrendDelta = ta.mom(filteredSignalPrice, trendLookback)
 var float accumulationScore = 0.0
 
@@ -293,27 +297,36 @@ bool bearishConfluence = false
 var string executionSignal = "COLLECTING"
 var color signalColor = color.gray
 
-if isDecisionBar and barstate.isconfirmed
-    bullishConfluence := filteredSignalPrice > refMid and microTrendDelta > 0 and accumulationScore >= 0.5
-    bearishConfluence := filteredSignalPrice < refMid and microTrendDelta < 0 and accumulationScore <= -0.5
-
-    if bullishConfluence
-        executionSignal := "LONG BIAS"
+if barstate.isconfirmed
+    if emaBuySignal
+        executionSignal := "BUY"
         signalColor := color.green
-    else if bearishConfluence
-        executionSignal := "SHORT BIAS"
+    else if emaSellSignal
+        executionSignal := "SELL"
         signalColor := color.red
-    else
-        executionSignal := "WAIT / CHOP"
-        signalColor := color.orange
+    else if isDecisionBar
+        bullishConfluence := filteredSignalPrice > refMid and microTrendDelta > 0 and accumulationScore >= 0.5
+        bearishConfluence := filteredSignalPrice < refMid and microTrendDelta < 0 and accumulationScore <= -0.5
+
+        if bullishConfluence
+            executionSignal := "LONG BIAS"
+            signalColor := color.green
+        else if bearishConfluence
+            executionSignal := "SHORT BIAS"
+            signalColor := color.red
+        else
+            executionSignal := "WAIT / CHOP"
+            signalColor := color.orange
 
 // Optional visual labels
-plotshape(isDecisionBar and bullishConfluence, title="Bullish Signal", location=location.belowbar, color=color.green, style=shape.triangleup, size=size.tiny)
-plotshape(isDecisionBar and bearishConfluence, title="Bearish Signal", location=location.abovebar, color=color.red, style=shape.triangledown, size=size.tiny)
+plotshape(barstate.isconfirmed and emaBuySignal, title="EMA Buy", location=location.belowbar, color=color.green, style=shape.triangleup, size=size.tiny)
+plotshape(barstate.isconfirmed and emaSellSignal, title="EMA Sell", location=location.abovebar, color=color.red, style=shape.triangledown, size=size.tiny)
+plot(emaFast, "EMA 10", color=color.new(color.aqua, 0), linewidth=1)
+plot(emaSlow, "EMA 21", color=color.new(color.orange, 0), linewidth=1)
 
 // Alerts
-alertcondition(bullishConfluence, title="Bullish Confluence", message="Bullish confluence at decision bar")
-alertcondition(bearishConfluence, title="Bearish Confluence", message="Bearish confluence at decision bar")
+alertcondition(emaBuySignal, title="EMA Buy", message="EMA 10/21 bullish crossover")
+alertcondition(emaSellSignal, title="EMA Sell", message="EMA 10/21 bearish crossover")
 
 // Global matrix table
 var table matrixTable = table.new(position.top_right, 3, 5, border_width=1, border_color=color.gray, bgcolor=color.new(color.black, 90))
